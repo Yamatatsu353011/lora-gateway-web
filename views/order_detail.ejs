@@ -5,10 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>発注詳細</title>
   <link rel="stylesheet" href="/css/style.css">
-  <link rel="stylesheet" href="/css/business-theme.css">
 </head>
 
-<body class="business-page">
+<body>
   <header>
     <h1>発注詳細</h1>
   </header>
@@ -101,6 +100,7 @@
             <th>状態</th>
             <th>備考</th>
             <th>作成日時</th>
+            <th>再送</th>
           </tr>
         </thead>
         <tbody>
@@ -111,6 +111,23 @@
               <td data-label="状態"><%= o.status %></td>
               <td data-label="備考"><%= o.note %></td>
               <td data-label="作成日時"><%= o.created_at %></td>
+              <td data-label="再送">
+                <%
+                  const loraOrder = String(order.order_id).startsWith('lora-');
+                  const alreadyReceived = typeof receipts !== 'undefined' &&
+                    receipts.some(r => String(r.offer_id) === String(o.offer_id));
+                %>
+                <% if (loraOrder && !alreadyReceived) { %>
+                  <form method="POST"
+                    action="/requests/<%= encodeURIComponent(order.order_id) %>/offers/<%= encodeURIComponent(o.offer_id) %>/retry">
+                    <button type="submit">未受領のREPLYを再送</button>
+                  </form>
+                <% } else if (alreadyReceived) { %>
+                  受領済み
+                <% } else { %>
+                  -
+                <% } %>
+              </td>
             </tr>
           <% }) %>
         </tbody>
@@ -159,10 +176,11 @@
                     hasQuantity &&
                     typeof receipts !== "undefined" &&
                     receipts.some(r =>
+                      String(r.ask_pkt_id) ===
+                        String(order.order_id).slice(5) &&
                       String(r.item_code) === String(i.item_code) &&
                       String(r.received_by) === String(i.responder_node) &&
-                      Number(r.received_qty) === Number(i.accepted_qty) &&
-                      String(r.offer_id || "") === String(i.offer_id)
+                      Number(r.received_qty) === Number(i.accepted_qty)
                     );
                 %>
 
@@ -174,7 +192,12 @@
 
                   <% if (isReceiptQueued) { %>
 
-                    <strong>✅ 受領完了</strong>
+                    <strong>受領済み・C送信登録済み</strong>
+                    <form method="POST"
+                      action="/orders/<%= encodeURIComponent(order.order_id) %>/receipt/retry">
+                      <input type="hidden" name="offer_id" value="<%= i.offer_id %>">
+                      <button type="submit">受領確認Cを再送</button>
+                    </form>
 
                   <% } else { %>
 
