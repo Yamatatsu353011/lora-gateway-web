@@ -170,13 +170,6 @@ def ensure_schema(conn):
         """
     )
 
-    # Older deployments might not yet have the node_type column.
-    node_columns = {
-        row[1] for row in conn.execute("PRAGMA table_info(mobile_nodes)")
-    }
-    if "node_type" not in node_columns:
-        conn.execute("ALTER TABLE mobile_nodes ADD COLUMN node_type TEXT DEFAULT 'unknown'")
-
     # New receipts must be identified by reply, not by ASK.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS order_receipts (
@@ -242,10 +235,6 @@ def sync_one_node(conn, node):
     bst_bit_len = node.get("bst_bit_len")
     bst_hex = node.get("bst_hex")
 
-    # POS is emitted by a mobile monitoring node. A sender position saved
-    # by ASK has no source field, so it is classified by business traffic below.
-    observed_type = "mobile" if node.get("source") == "REPLY_POS" else "unknown"
-
     if (lat is None or lon is None) and bst_hex and bst_bit_len:
         decoded = parse_bst_id_xy_from_hex(
             bst_hex=str(bst_hex), bit_len=int(bst_bit_len)
@@ -264,12 +253,8 @@ def sync_one_node(conn, node):
             node_id, node_type, lat, lon, alt, speed_mps, heading_deg,
             bst_xy, bst_id_int, bst_bit_len, status, last_report_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        VALUES (?, 'mobile', ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
         ON CONFLICT(node_id) DO UPDATE SET
-            node_type = CASE
-                WHEN excluded.node_type = 'mobile' THEN 'mobile'
-                ELSE mobile_nodes.node_type
-            END,
             lat = excluded.lat,
             lon = excluded.lon,
             alt = excluded.alt,
@@ -283,64 +268,12 @@ def sync_one_node(conn, node):
             updated_at = excluded.updated_at
         """,
         [
-            node_id, observed_type, lat, lon, alt, speed_mps, heading_deg, bst_xy,
+            node_id, lat, lon, alt, speed_mps, heading_deg, bst_xy,
             str(bst_id_int) if bst_id_int is not None else None,
             int(bst_bit_len) if bst_bit_len is not None else None,
             now, now,
         ],
     )
-
-
-def sync_base_node_roles(r, conn):
-    """Classify BASE from business traffic unless a newer POS exists.
-
-    Only UPDATE existing map nodes: ASK/REPLY without a sender coordinate
-    must not create a marker at a fabricated location.
-    """
-    base_last_seen = {}
-    for raw in r.lrange(REDIS_RECEIVED_ORDERS, 0, 999):
-        record = json_loads_safe(raw)
-        if isinstance(record, dict) and record.get("source") == "LORA_ORDER_ASK":
-            node_id = str(record.get("origin_node") or "")
-            if len(node_id) == 4 and node_id.isdecimal():
-                try:
-                    received_at = float(record.get("received_at") or 0)
-                except (ValueError, TypeError):
-                    received_at = 0.0
-                base_last_seen[node_id] = max(
-                    base_last_seen.get(node_id, 0), received_at
-                )
-
-    for raw in r.lrange(REDIS_RECEIVED_REPLIES, 0, 999):
-        record = json_loads_safe(raw)
-        if isinstance(record, dict) and record.get("source") == "LORA_ORDER_REPLY":
-            node_id = str(record.get("responder_node") or "")
-            if len(node_id) == 4 and node_id.isdecimal():
-                try:
-                    received_at = float(record.get("received_at") or 0)
-                except (ValueError, TypeError):
-                    received_at = 0.0
-                base_last_seen[node_id] = max(
-                    base_last_seen.get(node_id, 0), received_at
-                )
-
-    for node_id, base_time in base_last_seen.items():
-        # If the latest position is a monitoring POS, this node is being
-        # operated as MOBILE now, even if it was a BASE in an older test.
-        position = json_loads_safe(r.get(f"lora:nodes:{node_id}"))
-        if isinstance(position, dict) and position.get("source") == "REPLY_POS":
-            try:
-                pos_time = float(position.get("updated_at") or 0)
-            except (ValueError, TypeError):
-                pos_time = 0.0
-            if pos_time >= base_time:
-                continue
-
-        conn.execute(
-            "UPDATE mobile_nodes SET node_type = 'base' WHERE node_id = ?",
-            (node_id,),
-        )
-    conn.commit()
 
 
 # ============================================================
@@ -521,10 +454,18 @@ def sync_one_order_reply(conn, record):
             "remaining_qty=MAX(remaining_qty-?,0) WHERE id=?",
             (qty, qty, row["id"]),
         )
+    # Receiving a P is merely an offer.  Only physical receipt/REPLY(C)
+    # contributes to fulfilled_qty.  Pending offers can exhaust remaining_qty
+    # without meaning that the goods have been received.
     summary = conn.execute(
-        "SELECT SUM(remaining_qty) FROM order_items WHERE order_id=?", (order_id,)
+        "SELECT SUM(requested_qty), SUM(fulfilled_qty) "
+        "FROM order_items WHERE order_id=?", (order_id,)
     ).fetchone()
-    status = "fulfilled" if summary[0] is not None and int(summary[0]) == 0 else "open"
+    status = (
+        "fulfilled"
+        if summary[0] is not None and int(summary[1] or 0) >= int(summary[0])
+        else "open"
+    )
     conn.execute(
         "UPDATE orders SET status=?, updated_at=? WHERE order_id=?",
         (status, now, order_id),
@@ -621,8 +562,19 @@ def sync_one_order_receipt(conn, record):
         "UPDATE order_items SET fulfilled_qty=fulfilled_qty+? WHERE id=?",
         (received, row["id"]),
     )
-    conn.execute("UPDATE orders SET updated_at=? WHERE order_id=?", (now, order_id))
-    print(f"[LORA-RECEIPT-SYNC] reply={reply_id} item={item_code} qty={received}", flush=True)
+    totals = conn.execute(
+        "SELECT SUM(requested_qty), SUM(fulfilled_qty) "
+        "FROM order_items WHERE order_id=?", (order_id,)
+    ).fetchone()
+    status = (
+        "fulfilled" if totals[0] is not None
+        and int(totals[1] or 0) >= int(totals[0]) else "open"
+    )
+    conn.execute(
+        "UPDATE orders SET status=?, updated_at=? WHERE order_id=?",
+        (status, now, order_id),
+    )
+    print(f"[LORA-RECEIPT-SYNC] reply={reply_id} item={item_code} qty={received} status={status}", flush=True)
     return True
 
 
@@ -677,7 +629,6 @@ def main():
                 sync_received_orders(r, conn)
                 sync_received_order_replies(r, conn)
                 sync_received_order_receipts(r, conn)
-                sync_base_node_roles(r, conn)
             except Exception as exc:
                 conn.rollback()
                 print(f"[LORA-ORDER-SYNC-ERR] {exc}", flush=True)
