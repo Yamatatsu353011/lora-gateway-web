@@ -159,9 +159,36 @@ app.get("/api/nodes", async (req, res) => {
        ORDER BY node_id`
     );
 
-    res.json({
-      nodes: nodes
-    });
+    // Merge live LoRa node positions/roles with the existing SQLite list.
+    // A BASE/RELAY may not have a row in mobile_nodes.
+    const byId = new Map(nodes.map(n => [String(n.node_id), { ...n }]));
+    const keys = await redis.keys("lora:nodes:*");
+    if (keys.length > 0) {
+      const raws = await redis.mget(...keys);
+      for (let index = 0; index < keys.length; index++) {
+        try {
+          const state = JSON.parse(raws[index] || "null");
+          if (!state || typeof state !== "object") continue;
+          const nodeId = String(state.node_id || keys[index].slice("lora:nodes:".length));
+          if (!/^\d{4}$/.test(nodeId)) continue;
+          const lat = Number(state.lat), lon = Number(state.lon);
+          if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          const old = byId.get(nodeId) || {};
+          const role = ["BASE", "RELAY", "MOBILE"].includes(state.role)
+            ? state.role : (old.role || null);
+          byId.set(nodeId, {
+            ...old, node_id: nodeId, lat, lon,
+            updated_at: state.updated_at ?? old.updated_at ?? null,
+            role, node_role: role, type: role,
+            source: state.source || null,
+          });
+        } catch (err) {
+          console.warn("[API-NODES] invalid Redis node", keys[index], err.message);
+        }
+      }
+    }
+    res.json({ nodes: Array.from(byId.values()).sort((a,b) =>
+      String(a.node_id).localeCompare(String(b.node_id))) });
   } catch (err) {
     console.error("[API-NODES-ERR]", err);
 
