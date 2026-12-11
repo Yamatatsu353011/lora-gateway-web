@@ -20,6 +20,11 @@
     .map-detection-crack { background:#FF9800; }
     .map-detection-tree { background:#00BCD4; }
     .map-unknown { background:#9099a5; }
+    .node-track-toolbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+      padding:5px 4px 12px; color:#e7f2ff; font-size:13px; }
+    .node-track-toolbar select { width:auto; min-width:170px; margin:0; padding:6px 10px;
+      background:#132641; color:#fff; border:1px solid #4273a5; border-radius:6px; }
+    .node-track-note { color:#94a3b8; font-size:11px; }
     .node-icon-unknown { filter:grayscale(1); }
     .node-icon-relay { filter: hue-rotate(125deg) saturate(1.2); }
   </style>
@@ -64,6 +69,14 @@
           <div class="status-card"><div class="status-card-label">受信キュー</div><div class="status-card-value" id="summary-rx">-</div><div class="status-card-footer">RX QUEUE</div></div>
         </section>
     <div class="card">
+      <div class="node-track-toolbar">
+        <label for="node-track-mode">ノード表示</label>
+        <select id="node-track-mode" aria-label="ノード位置の表示方法">
+          <option value="current">現在位置のみ</option>
+          <option value="trail">軌跡も表示</option>
+        </select>
+        <span class="node-track-note">軌跡はSQLiteの位置履歴から表示します</span>
+      </div>
       <div id="map"></div>
       <div class="map-legend" aria-label="地図の凡例">
         <span><i class="map-legend-dot map-base"></i> BASE</span>
@@ -246,6 +259,91 @@
         type === "relay" ? relayNodeIcon :
         type === "mobile" ? mobileNodeIcon : unknownNodeIcon;
     }
+    // ============================================================
+    // Node movement trails (toggled independently of moving icons).
+    // ============================================================
+    const nodeTrailLayers = new Map();
+    let nodeTrailEnabled = false;
+    let lastNodeTrailFetch = 0;
+    let nodeTrailFetching = false;
+
+    function removeNodeTrailLayers() {
+      for (const layer of nodeTrailLayers.values()) map.removeLayer(layer);
+      nodeTrailLayers.clear();
+    }
+
+    function nodeTrailColor(type) {
+      const role = getNodeType(type);
+      if (role === "base") return "#df3a3a";
+      if (role === "relay") return "#20b66a";
+      if (role === "mobile") return "#3388ff";
+      return "#9099a5";
+    }
+
+    async function updateNodeTrails() {
+      if (!nodeTrailEnabled || nodeTrailFetching) return;
+      if (Date.now() - lastNodeTrailFetch < 10000) return;
+      lastNodeTrailFetch = Date.now();
+      nodeTrailFetching = true;
+      try {
+        const response = await fetch("/api/node-history", { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const { points = [] } = await response.json();
+        if (!nodeTrailEnabled) return; // Toggled off while request was in flight.
+        const grouped = new Map();
+
+        for (const point of points) {
+          const id = String(point.node_id || "");
+          const lat = Number(point.lat), lon = Number(point.lon);
+          if (!/^\d{4}$/.test(id) || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+          if (!grouped.has(id)) grouped.set(id, []);
+          grouped.get(id).push({ lat, lon, role: point.role });
+        }
+
+        const visibleIds = new Set();
+        for (const [id, positions] of grouped) {
+          // Two different positions are required to draw a movement trail.
+          if (positions.length < 2) continue;
+          visibleIds.add(id);
+          const coords = positions.map(p => [p.lat, p.lon]);
+          const type = nodeMarkerTypes[id] || positions[positions.length - 1].role;
+          const color = nodeTrailColor(type);
+          let line = nodeTrailLayers.get(id);
+          if (!line) {
+            line = L.polyline(coords, {
+              color, weight: 4, opacity: 0.75, interactive: false
+            }).addTo(map);
+            nodeTrailLayers.set(id, line);
+          } else {
+            line.setLatLngs(coords);
+            line.setStyle({ color });
+          }
+          // The moving node icon remains clickable above the route.
+          line.bringToBack();
+        }
+        for (const [id, layer] of nodeTrailLayers) {
+          if (!visibleIds.has(id)) {
+            map.removeLayer(layer);
+            nodeTrailLayers.delete(id);
+          }
+        }
+      } catch (err) {
+        console.error("[NODE-TRAIL-ERR]", err);
+      } finally {
+        nodeTrailFetching = false;
+      }
+    }
+
+    document.getElementById("node-track-mode").addEventListener("change", (event) => {
+      nodeTrailEnabled = event.target.value === "trail";
+      if (nodeTrailEnabled) {
+        lastNodeTrailFetch = 0;
+        updateNodeTrails();
+      } else {
+        removeNodeTrailLayers();
+      }
+    });
+
     // Detection events use circles and colors separate from BASE/MOBILE/RELAY pins.
     const detectionStyles = {
       person: { color: "#6A1B9A", fillColor: "#9C27B0", label: "人" },
@@ -699,6 +797,7 @@
         // ========================================================
         await updateNodeMarkers();
         await updateDetectionMarkers();
+        await updateNodeTrails();
       } catch (err) {
         console.error(
           err
