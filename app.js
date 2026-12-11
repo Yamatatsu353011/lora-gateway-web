@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const express = require("express");
@@ -255,6 +254,154 @@ app.get("/api/detections", async (req, res) => {
     });
   }
 });
+
+
+// ============================================================
+// Node position history (SQLite)
+// Keeps a sampled trail independently of the browser being open.
+// Existing mobile_nodes / Redis keys and the /api/nodes API are unchanged.
+// ============================================================
+const NODE_HISTORY_SAMPLE_MS = 5000;
+const NODE_HISTORY_MIN_MOVE_M = 0.5;
+let nodeHistorySampling = false;
+
+const nodeHistoryReady = (async () => {
+  try {
+    await dbRun(`
+      CREATE TABLE IF NOT EXISTS node_position_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        node_id TEXT NOT NULL,
+        role TEXT,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        source_updated_at TEXT,
+        recorded_at TEXT NOT NULL
+      )
+    `);
+    await dbRun(`
+      CREATE INDEX IF NOT EXISTS idx_node_position_history_node_id
+      ON node_position_history(node_id, id)
+    `);
+    console.log("[NODE-HISTORY] SQLite table ready");
+    return true;
+  } catch (err) {
+    console.error("[NODE-HISTORY-INIT-ERR]", err);
+    return false;
+  }
+})();
+
+function validHistoryPosition(node) {
+  if (!node || node.lat == null || node.lon == null) return null;
+  const lat = Number(node.lat);
+  const lon = Number(node.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) ||
+      lat < -90 || lat > 90 || lon < -180 || lon > 180 ||
+      (lat === 0 && lon === 0)) return null;
+  return { lat, lon };
+}
+
+// Distance for de-noising repeated GPS reports, in meters.
+function historyDistanceMeters(a, b) {
+  const rad = Math.PI / 180;
+  const dLat = (a.lat - b.lat) * rad;
+  const dLon = (a.lon - b.lon) * rad;
+  const midLat = ((a.lat + b.lat) / 2) * rad;
+  return 6371000 * Math.hypot(dLat, Math.cos(midLat) * dLon);
+}
+
+async function sampleNodePositions() {
+  if (nodeHistorySampling) return;
+  nodeHistorySampling = true;
+  try {
+    if (!await nodeHistoryReady) return;
+    // Fallback to SQLite's latest mobile nodes when Redis has no entry.
+    const current = new Map();
+    const mobileNodes = await dbAll(`
+      SELECT node_id, lat, lon, updated_at FROM mobile_nodes
+      WHERE lat IS NOT NULL AND lon IS NOT NULL
+    `);
+    for (const row of mobileNodes) {
+      const nodeId = String(row.node_id);
+      const pos = validHistoryPosition(row);
+      if (!/^\d{4}$/.test(nodeId) || !pos) continue;
+      current.set(nodeId, {
+        node_id: nodeId, ...pos, role: "MOBILE",
+        source_updated_at: row.updated_at ?? null
+      });
+    }
+
+    const keys = await redis.keys("lora:nodes:*");
+    if (keys.length) {
+      const raws = await redis.mget(...keys);
+      for (let i = 0; i < keys.length; i++) {
+        try {
+          const state = JSON.parse(raws[i] || "null");
+          const pos = validHistoryPosition(state);
+          const nodeId = String(state?.node_id || keys[i].slice("lora:nodes:".length));
+          if (!/^\d{4}$/.test(nodeId) || !pos) continue;
+          const old = current.get(nodeId);
+          const role = ["BASE", "RELAY", "MOBILE"].includes(state.role)
+            ? state.role : (old?.role || "UNKNOWN");
+          current.set(nodeId, {
+            node_id: nodeId, ...pos, role,
+            source_updated_at: state.updated_at ?? null
+          });
+        } catch (err) {
+          console.warn("[NODE-HISTORY-REDIS-PARSE]", keys[i], err.message);
+        }
+      }
+    }
+
+    const recordedAt = new Date().toISOString();
+    for (const node of current.values()) {
+      const last = await dbGet(`
+        SELECT lat, lon FROM node_position_history
+        WHERE node_id = ? ORDER BY id DESC LIMIT 1
+      `, [node.node_id]);
+      if (last && historyDistanceMeters(node, last) < NODE_HISTORY_MIN_MOVE_M) {
+        continue;
+      }
+      await dbRun(`
+        INSERT INTO node_position_history
+          (node_id, role, lat, lon, source_updated_at, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `, [
+        node.node_id, node.role, node.lat, node.lon,
+        node.source_updated_at == null ? null : String(node.source_updated_at),
+        recordedAt
+      ]);
+    }
+  } catch (err) {
+    console.error("[NODE-HISTORY-SAMPLE-ERR]", err);
+  } finally {
+    nodeHistorySampling = false;
+  }
+}
+
+// Download at most the latest 20,000 position samples, sorted oldest to newest.
+app.get("/api/node-history", async (req, res) => {
+  try {
+    if (!await nodeHistoryReady) {
+      return res.status(503).json({ points: [], error: "history DB unavailable" });
+    }
+    const requested = Number(req.query.limit);
+    const limit = Number.isInteger(requested)
+      ? Math.max(1, Math.min(requested, 20000)) : 20000;
+    const rows = await dbAll(`
+      SELECT node_id, role, lat, lon, recorded_at
+      FROM node_position_history
+      ORDER BY id DESC LIMIT ?
+    `, [limit]);
+    res.json({ points: rows.reverse() });
+  } catch (err) {
+    console.error("[NODE-HISTORY-API-ERR]", err);
+    res.status(500).json({ points: [], error: "history read failed" });
+  }
+});
+
+// Sample on the server even when the dashboard page is closed.
+setTimeout(sampleNodePositions, 1000);
+setInterval(sampleNodePositions, NODE_HISTORY_SAMPLE_MS);
 
 app.listen(PORT, "127.0.0.1", () => {
   console.log(`LoRa gateway web app listening on http://127.0.0.1:${PORT}`);
