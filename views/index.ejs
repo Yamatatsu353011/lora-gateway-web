@@ -1,14 +1,12 @@
+
 <!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
   <title>LoRa Gateway GPS Dashboard</title>
-
   <link rel="stylesheet" href="/css/style.css">
   <link rel="stylesheet" href="/css/dashboard-theme.css">
-
   <style>
     .map-legend { display:flex; flex-wrap:wrap; gap:10px 18px;
       padding:10px 8px 4px; color:#e7f2ff; font-size:12px; }
@@ -18,22 +16,21 @@
     .map-base { background:#df3a3a; }
     .map-mobile { background:#3388ff; }
     .map-relay { background:#20b66a; }
-    .map-detection { background:#ff9f1c; }
+    .map-detection-person { background:#9C27B0; }
+    .map-detection-crack { background:#FF9800; }
+    .map-detection-tree { background:#00BCD4; }
     .map-unknown { background:#9099a5; }
     .node-icon-unknown { filter:grayscale(1); }
     .node-icon-relay { filter: hue-rotate(125deg) saturate(1.2); }
   </style>
-
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
   />
-
   <script
     src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js">
   </script>
 </head>
-
 <body class="dashboard-page">
   <div class="dashboard-layout">
     <aside class="dashboard-sidebar">
@@ -66,160 +63,120 @@
           <div class="status-card"><div class="status-card-label">送信キュー</div><div class="status-card-value" id="summary-tx">-</div><div class="status-card-footer">TX QUEUE</div></div>
           <div class="status-card"><div class="status-card-label">受信キュー</div><div class="status-card-value" id="summary-rx">-</div><div class="status-card-footer">RX QUEUE</div></div>
         </section>
-
-
     <div class="card">
       <div id="map"></div>
       <div class="map-legend" aria-label="地図の凡例">
         <span><i class="map-legend-dot map-base"></i> BASE</span>
         <span><i class="map-legend-dot map-mobile"></i> MOBILE</span>
         <span><i class="map-legend-dot map-relay"></i> RELAY</span>
-        <span><i class="map-legend-dot map-detection"></i> 物体検出</span>
+        <span><i class="map-legend-dot map-detection-person"></i> 人（検出）</span>
+        <span><i class="map-legend-dot map-detection-crack"></i> ヒビ（検出）</span>
+        <span><i class="map-legend-dot map-detection-tree"></i> 木（検出）</span>
         <span><i class="map-legend-dot map-unknown"></i> 未分類</span>
       </div>
     </div>
-
-
     <div class="grid">
-
       <div class="card">
         <h3>Position</h3>
-
         <table>
           <tr>
             <td>Latitude</td>
             <td id="lat">-</td>
           </tr>
-
           <tr>
             <td>Longitude</td>
             <td id="lon">-</td>
           </tr>
-
           <tr>
             <td>Altitude</td>
             <td id="alt">-</td>
           </tr>
-
           <tr>
             <td>Fix</td>
             <td id="fix_status">-</td>
           </tr>
-
           <tr>
             <td>GPS Time</td>
             <td id="gps_time">-</td>
           </tr>
-
           <tr>
             <td>Updated</td>
             <td id="updated_at">-</td>
           </tr>
         </table>
-
       </div>
-
-
       <div class="card">
         <h3>Satellite / DOP</h3>
-
         <table>
           <tr>
             <td>Satellites Seen</td>
             <td id="satellites_seen">-</td>
           </tr>
-
           <tr>
             <td>Satellites Used</td>
             <td id="satellites_used">-</td>
           </tr>
-
           <tr>
             <td>HDOP</td>
             <td id="hdop">-</td>
           </tr>
-
           <tr>
             <td>PDOP</td>
             <td id="pdop">-</td>
           </tr>
-
           <tr>
             <td>TDOP</td>
             <td id="tdop">-</td>
           </tr>
-
           <tr>
             <td>GDOP</td>
             <td id="gdop">-</td>
           </tr>
         </table>
-
       </div>
-
-
       <div class="card">
         <h3>Time Sync</h3>
-
         <table>
           <tr>
             <td>Time Offset</td>
             <td id="time_offset">-</td>
           </tr>
-
           <tr>
             <td>Chrony</td>
             <td id="chrony_status">-</td>
           </tr>
-
           <tr>
             <td>Server Time</td>
             <td id="server_time">-</td>
           </tr>
         </table>
-
       </div>
-
-
       <div class="card">
         <h3>LoRa Queue</h3>
-
         <table>
           <tr>
             <td>TX Queue</td>
             <td id="queue_tx">-</td>
           </tr>
-
           <tr>
             <td>RX Queue</td>
             <td id="queue_rx">-</td>
           </tr>
         </table>
-
       </div>
-
     </div>
-
-
     <div class="card">
       <h3>Raw GPS State</h3>
-
       <pre id="raw_gps">-</pre>
     </div>
-
       </main>
     </div>
   </div>
-
-
   <script>
-
     let map = L.map("map").setView(
       [37.523, 139.939],
       16
     );
-
-
     L.tileLayer(
       "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
       {
@@ -227,12 +184,9 @@
         attribution: "&copy; OpenStreetMap contributors"
       }
     ).addTo(map);
-
-
     // ============================================================
     // Gateway自身のGPSマーカー
     // ============================================================
-
     const baseStationIcon = new L.Icon({
       iconUrl: "/images/marker-icon-red.png",
       shadowUrl: "/images/marker-shadow.png",
@@ -241,7 +195,6 @@
       popupAnchor: [1, -34],
       shadowSize: [41, 41]
     });
-
     const unknownNodeIcon = new L.Icon({
       iconUrl: "/images/marker-icon-red.png",
       shadowUrl: "/images/marker-shadow.png",
@@ -251,7 +204,6 @@
       shadowSize: [41, 41],
       className: "node-icon-unknown"
     });
-
     // 中継ノード: 既存の赤ピン画像を緑色に変換
     const relayNodeIcon = new L.Icon({
       iconUrl: "/images/marker-icon-red.png",
@@ -262,16 +214,12 @@
       shadowSize: [41, 41],
       className: "node-icon-relay"
     });
-
     const mobileNodeIcon = new L.Icon.Default();
-
     let marker = L.marker(
       [37.523, 139.939],
       { icon: baseStationIcon }
     ).addTo(map);
-
     let firstFix = true;
-
     // ============================================================
     // LoRaで受信した移動ノード用マーカー
     //
@@ -279,41 +227,43 @@
     // nodeMarkers["0002"]
     // ...
     // ============================================================
-
     const nodeMarkers = {};
     const nodeMarkerTypes = {};
     const detectionMarkers = new Map();
     let lastDetectionFetch = 0;
-
     function escapeHtml(value) {
       return String(value).replace(/[&<>"']/g, (ch) => ({
         "&": "&amp;", "<": "&lt;", ">": "&gt;",
         '"': "&quot;", "'": "&#39;"
       })[ch]);
     }
-
     function getNodeType(value) {
       const type = String(value || "").toLowerCase();
       return ["base", "relay", "mobile"].includes(type) ? type : "unknown";
     }
-
     function getNodeIcon(type) {
       return type === "base" ? baseStationIcon :
         type === "relay" ? relayNodeIcon :
         type === "mobile" ? mobileNodeIcon : unknownNodeIcon;
     }
-
+    // Detection events use circles and colors separate from BASE/MOBILE/RELAY pins.
+    const detectionStyles = {
+      person: { color: "#6A1B9A", fillColor: "#9C27B0", label: "人" },
+      crack:  { color: "#E65100", fillColor: "#FF9800", label: "ヒビ" },
+      tree:   { color: "#00838F", fillColor: "#00BCD4", label: "木" }
+    };
+    const unknownDetectionStyle = {
+      color: "#555555", fillColor: "#999999", label: "不明"
+    };
     async function updateDetectionMarkers() {
       // Position monitoring runs every second; event history is polled every 5s.
       if (Date.now() - lastDetectionFetch < 5000) return;
       lastDetectionFetch = Date.now();
-
       try {
         const response = await fetch("/api/detections", { cache: "no-store" });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const { detections = [] } = await response.json();
         const currentIds = new Set();
-
         for (const detection of detections) {
           const id = String(detection.event_id);
           if (!id) continue;
@@ -321,30 +271,33 @@
           const lon = Number(detection.lon);
           if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
           currentIds.add(id);
-
+          const detectionType = String(detection.detected_type || "").toLowerCase();
+          const style = detectionStyles[detectionType] || unknownDetectionStyle;
           let dot = detectionMarkers.get(id);
           if (!dot) {
             dot = L.circleMarker([lat, lon], {
-              radius: 9, color: "#8c4300", weight: 2,
-              fillColor: "#ff9f1c", fillOpacity: 0.9
+              radius: 10,
+              color: style.color,
+              weight: 2,
+              fillColor: style.fillColor,
+              fillOpacity: 0.9
             }).addTo(map);
             detectionMarkers.set(id, dot);
           } else {
             dot.setLatLng([lat, lon]);
+            dot.setStyle({ color: style.color, fillColor: style.fillColor });
           }
-
           const timestamp = Number(detection.received_at);
           const receivedAt = Number.isFinite(timestamp) && timestamp > 0
             ? new Date(timestamp * 1000).toLocaleString("ja-JP") : "-";
           dot.bindPopup(
-            `<strong>物体検出</strong><br>` +
+            `<strong>物体検出：${escapeHtml(style.label)}</strong><br>` +
             `Node: ${escapeHtml(detection.node_id)}<br>` +
             `Event: ${escapeHtml(id)}<br>` +
             `受信日時: ${escapeHtml(receivedAt)}<br>` +
             `Lat: ${lat.toFixed(7)}<br>Lon: ${lon.toFixed(7)}`
           );
         }
-
         for (const [id, dot] of detectionMarkers) {
           if (!currentIds.has(id)) {
             map.removeLayer(dot);
@@ -355,14 +308,11 @@
         console.error("[DETECTION-MARKER-ERR]", err);
       }
     }
-
-
     function fmt(
       value,
       digits = null,
       suffix = ""
     ) {
-
       if (
         value === null ||
         value === undefined ||
@@ -371,129 +321,85 @@
       ) {
         return "-";
       }
-
-
       if (
         typeof value === "number" &&
         digits !== null
       ) {
-
         return (
           value.toFixed(digits) +
           suffix
         );
-
       }
-
-
       return (
         String(value) +
         suffix
       );
     }
-
-
     function setText(
       id,
       value
     ) {
-
       const el =
         document.getElementById(id);
-
       if (el) {
         el.textContent = value;
       }
-
     }
-
-
     function classifyFix(fix) {
-
       if (fix === "3D") {
         return "ok";
       }
-
-
       if (
         fix === "2D" ||
         fix === "FIX"
       ) {
         return "warn";
       }
-
-
       return "bad";
     }
-
-
     function extractTimeOffset(
       timeSync
     ) {
-
       if (!timeSync) {
         return "-";
       }
-
-
       if (
         timeSync.offset_ms !== undefined &&
         timeSync.offset_ms !== null
       ) {
-
         return fmt(
           timeSync.offset_ms,
           3,
           " ms"
         );
-
       }
-
-
       if (
         typeof timeSync.tracking ===
         "string"
       ) {
-
         const m =
           timeSync.tracking.match(
             /System time\s*:\s*([+-]?[0-9.]+)\s*seconds/i
           );
-
-
         if (m) {
-
           const sec =
             Number(m[1]);
-
-
           if (
             !Number.isNaN(sec)
           ) {
-
             return (
               sec * 1000
             ).toFixed(3) + " ms";
-
           }
-
         }
-
       }
-
-
       return "-";
     }
-
-
     // ============================================================
     // LoRa mobile nodes
     // ============================================================
-
     async function updateNodeMarkers() {
-
       try {
-
         const res =
           await fetch(
             "/api/nodes",
@@ -501,36 +407,23 @@
               cache: "no-store"
             }
           );
-
-
         if (!res.ok) {
-
           throw new Error(
             `HTTP ${res.status}`
           );
-
         }
-
-
         const data =
           await res.json();
-
-
         const nodes =
           data.nodes || [];
-
         setText("summary-nodes", nodes.length);
-
-
         for (
           const node of nodes
         ) {
-
           const nodeId =
             String(
               node.node_id
             );
-
           // APIはrole/node_role/typeを返す。旧node_typeにも対応。
           const incomingType = getNodeType(
             node.role || node.node_role || node.type || node.node_type
@@ -539,71 +432,49 @@
           // overwrite its red marker with a blue one.
           const nodeType = nodeMarkerTypes[nodeId] === "base"
             ? "base" : incomingType;
-
-
           const lat =
             Number(
               node.lat
             );
-
-
           const lon =
             Number(
               node.lon
             );
-
-
           if (
             Number.isNaN(lat) ||
             Number.isNaN(lon)
           ) {
-
             continue;
-
           }
-
-
           // --------------------------------------------------------
           // 既存ノードなら座標だけ更新
           // --------------------------------------------------------
-
           if (
             nodeMarkers[nodeId]
           ) {
-
             nodeMarkers[nodeId]
               .setLatLng([
                 lat,
                 lon
               ]);
-
             if (nodeMarkerTypes[nodeId] !== nodeType) {
               nodeMarkers[nodeId].setIcon(getNodeIcon(nodeType));
             }
-
           }
-
           // --------------------------------------------------------
           // 初めて受信したノード
           // --------------------------------------------------------
-
           else {
-
             nodeMarkers[nodeId] =
               L.marker([
                 lat,
                 lon
               ], { icon: getNodeIcon(nodeType) }).addTo(map);
-
           }
-
-
           // --------------------------------------------------------
           // Popup
           // --------------------------------------------------------
-
           nodeMarkerTypes[nodeId] = nodeType;
-
           nodeMarkers[nodeId]
             .bindPopup(
               `Node: ${escapeHtml(nodeId)}<br>` +
@@ -611,30 +482,19 @@
               `Lat: ${lat.toFixed(7)}<br>` +
               `Lon: ${lon.toFixed(7)}`
             );
-
         }
-
-
       } catch (err) {
-
         console.error(
           "[NODE-MARKER-ERR]",
           err
         );
-
       }
-
     }
-
-
     // ============================================================
     // Dashboard
     // ============================================================
-
     async function updateDashboard() {
-
       try {
-
         const res =
           await fetch(
             "/api/state",
@@ -642,51 +502,33 @@
               cache: "no-store"
             }
           );
-
-
         const state =
           await res.json();
-
-
         const gps =
           state.self || state.gps || {};
-
-
         const timeSync =
           state.time_sync || {};
-
-
         const queue =
           state.queue || {};
-
-
         const lat =
           Number(
             gps.lat
           );
-
-
         const lon =
           Number(
             gps.lon
           );
-
-
         // ========================================================
         // Gateway自身の位置
         // ========================================================
-
         if (
           !Number.isNaN(lat) &&
           !Number.isNaN(lon)
         ) {
-
           marker.setLatLng([
             lat,
             lon
           ]);
-
-
           marker.bindPopup(
             `Lat: ${lat.toFixed(7)}<br>` +
             `Lon: ${lon.toFixed(7)}<br>` +
@@ -696,10 +538,7 @@
               " m"
             )}`
           );
-
-
           if (firstFix) {
-
             map.setView(
               [
                 lat,
@@ -707,19 +546,12 @@
               ],
               17
             );
-
-
             firstFix = false;
-
           }
-
         }
-
-
         // ========================================================
         // Position
         // ========================================================
-
         setText(
           "lat",
           fmt(
@@ -727,8 +559,6 @@
             8
           )
         );
-
-
         setText(
           "lon",
           fmt(
@@ -736,8 +566,6 @@
             8
           )
         );
-
-
         setText(
           "alt",
           fmt(
@@ -746,8 +574,6 @@
             " m"
           )
         );
-
-
         setText(
           "fix_status",
           fmt(
@@ -755,8 +581,6 @@
             gps.mode
           )
         );
-
-
         document
           .getElementById(
             "fix_status"
@@ -765,44 +589,33 @@
             classifyFix(
               gps.fix_status
             );
-
-
         setText(
           "gps_time",
           fmt(
             gps.gps_time
           )
         );
-
-
         setText(
           "updated_at",
           fmt(
             gps.updated_at
           )
         );
-
-
         // ========================================================
         // Satellite
         // ========================================================
-
         setText(
           "satellites_seen",
           fmt(
             gps.satellites_seen
           )
         );
-
-
         setText(
           "satellites_used",
           fmt(
             gps.satellites_used
           )
         );
-
-
         setText(
           "hdop",
           fmt(
@@ -810,8 +623,6 @@
             2
           )
         );
-
-
         setText(
           "pdop",
           fmt(
@@ -819,8 +630,6 @@
             2
           )
         );
-
-
         setText(
           "tdop",
           fmt(
@@ -828,8 +637,6 @@
             2
           )
         );
-
-
         setText(
           "gdop",
           fmt(
@@ -837,64 +644,48 @@
             2
           )
         );
-
-
         // ========================================================
         // Time
         // ========================================================
-
         setText(
           "time_offset",
           extractTimeOffset(
             timeSync
           )
         );
-
-
         setText(
           "chrony_status",
           timeSync.tracking
             ? "available"
             : "-"
         );
-
-
         setText(
           "server_time",
           fmt(
             state.server_time
           )
         );
-
-
         // ========================================================
         // LoRa Queue
         // ========================================================
-
         setText(
           "queue_tx",
           fmt(
             queue.lora_tx
           )
         );
-
-
         setText(
           "queue_rx",
           fmt(
             queue.lora_rx
           )
         );
-
         setText("summary-gps", fmt(gps.fix_status || gps.mode));
         setText("summary-tx", fmt(queue.lora_tx));
         setText("summary-rx", fmt(queue.lora_rx));
-
-
         // ========================================================
         // Raw GPS
         // ========================================================
-
         setText(
           "raw_gps",
           JSON.stringify(
@@ -903,39 +694,25 @@
             2
           )
         );
-
-
         // ========================================================
         // Mobile node markers
         // ========================================================
-
         await updateNodeMarkers();
         await updateDetectionMarkers();
-
-
       } catch (err) {
-
         console.error(
           err
         );
-
       }
-
     }
-
-
     // ============================================================
     // Start
     // ============================================================
-
     updateDashboard();
-
     setInterval(
       updateDashboard,
       1000
     );
-
   </script>
-
 </body>
 </html>
