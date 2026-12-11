@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const express = require("express");
@@ -195,6 +196,62 @@ app.get("/api/nodes", async (req, res) => {
     res.status(500).json({
       nodes: [],
       error: "failed to load mobile nodes"
+    });
+  }
+});
+
+// ============================================================
+// LoRa detection history API (person / crack / tree)
+// Redis list is written by routing.py on BASE nodes.
+// Existing index.ejs expects: { detections: [...] }
+// ============================================================
+app.get("/api/detections", async (req, res) => {
+  try {
+    const raws = await redis.lrange("lora:detections:received", 0, 999);
+    const allowedTypes = new Set(["person", "crack", "tree"]);
+    const detections = [];
+
+    for (const raw of raws) {
+      try {
+        const detection = JSON.parse(raw);
+        if (!detection || typeof detection !== "object" || Array.isArray(detection)) {
+          continue;
+        }
+
+        const lat = Number(detection.lat);
+        const lon = Number(detection.lon);
+        if (
+          detection.lat == null || detection.lon == null ||
+          !Number.isFinite(lat) || !Number.isFinite(lon) ||
+          lat < -90 || lat > 90 || lon < -180 || lon > 180
+        ) {
+          continue;
+        }
+
+        if (!allowedTypes.has(detection.detected_type)) continue;
+        const eventId = detection.event_id;
+        if (typeof eventId !== "string" || eventId.length === 0) continue;
+
+        detections.push({
+          event_id: eventId,
+          node_id: detection.node_id,
+          lat,
+          lon,
+          detected_type: detection.detected_type,
+          received_at: detection.received_at,
+          source: detection.source,
+        });
+      } catch (err) {
+        console.warn("[DETECTION-PARSE-WARN]", err.message);
+      }
+    }
+
+    res.json({ detections });
+  } catch (err) {
+    console.error("[DETECTION-API-ERROR]", err);
+    res.status(500).json({
+      detections: [],
+      error: "Failed to load detections",
     });
   }
 });
