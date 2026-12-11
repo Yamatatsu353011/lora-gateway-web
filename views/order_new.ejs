@@ -378,7 +378,206 @@
     });
 
     // Initial target
-    updateTargetTile(defaultLat, defaultLon);
+    
+    // ============================================================
+    // 新規発注マップ：BASE位置を表示し、自局を初期中心にする
+    // ============================================================
+
+    const orderBaseIcon = L.icon({
+      iconUrl: "/images/marker-icon-red.png",
+      shadowUrl: "/images/marker-shadow.png",
+      iconSize: [25, 41],
+      iconAnchor: [12, 41],
+      popupAnchor: [1, -34],
+      shadowSize: [41, 41]
+    });
+
+    let ownBaseMarker = null;
+    const otherBaseMarkers = new Map();
+
+    let initialBaseCentered = false;
+    let userMovedOrSelected = false;
+
+    // ユーザーが操作した後に地図の中心を勝手に変更しない
+    map.on("dragstart", () => {
+      userMovedOrSelected = true;
+    });
+
+    map.on("click", () => {
+      userMovedOrSelected = true;
+    });
+
+    function getValidPosition(value) {
+      if (!value || value.lat == null || value.lon == null) {
+        return null;
+      }
+
+      const lat = Number(value.lat);
+      const lon = Number(value.lon);
+
+      if (
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lon) ||
+        lat < -90 || lat > 90 ||
+        lon < -180 || lon > 180
+      ) {
+        return null;
+      }
+
+      // GPS未設定時の初期値を除外
+      if (lat === 0 && lon === 0) {
+        return null;
+      }
+
+      return { lat, lon };
+    }
+
+    function basePopup(label, position) {
+      return (
+        `<strong>${label}</strong><br>` +
+        `Latitude: ${position.lat.toFixed(8)}<br>` +
+        `Longitude: ${position.lon.toFixed(8)}`
+      );
+    }
+
+    async function updateOrderBaseMarkers() {
+      let ownPosition = null;
+
+      // 自局BASEの座標
+      try {
+        const response = await fetch("/api/state", {
+          cache: "no-store"
+        });
+
+        if (!response.ok) {
+          throw new Error(`state HTTP ${response.status}`);
+        }
+
+        const state = await response.json();
+
+        ownPosition =
+          getValidPosition(state.self) ||
+          getValidPosition(state.gps);
+
+      } catch (err) {
+        console.error("[ORDER-BASE-STATE]", err);
+      }
+
+      // 他のBASEの座標
+      try {
+        const response = await fetch("/api/nodes", {
+          cache: "no-store"
+        });
+
+        if (!response.ok) {
+          throw new Error(`nodes HTTP ${response.status}`);
+        }
+
+        const data = await response.json();
+
+        const bases = (data.nodes || [])
+          .filter(node =>
+            String(
+              node.role ||
+              node.node_role ||
+              node.type ||
+              node.node_type ||
+              ""
+            ).toUpperCase() === "BASE"
+          )
+          .map(node => ({
+            id: String(node.node_id),
+            position: getValidPosition(node)
+          }))
+          .filter(node =>
+            /^\d{4}$/.test(node.id) &&
+            node.position !== null
+          );
+
+        // 自局のGPS情報がなく、BASEが1台だけなら
+        // そのBASEを初期中心の候補にする
+        if (!ownPosition && bases.length === 1) {
+          ownPosition = bases[0].position;
+        }
+
+        const currentIds = new Set();
+
+        for (const base of bases) {
+          const { lat, lon } = base.position;
+
+          // 自局とほぼ同じ場所のピンは重複させない
+          if (
+            ownPosition &&
+            Math.abs(lat - ownPosition.lat) < 0.00001 &&
+            Math.abs(lon - ownPosition.lon) < 0.00001
+          ) {
+            continue;
+          }
+
+          currentIds.add(base.id);
+
+          let pin = otherBaseMarkers.get(base.id);
+
+          if (!pin) {
+            pin = L.marker([lat, lon], {
+              icon: orderBaseIcon
+            }).addTo(map);
+
+            otherBaseMarkers.set(base.id, pin);
+          } else {
+            pin.setLatLng([lat, lon]);
+          }
+
+          pin.bindPopup(
+            basePopup(`BASE Node: ${base.id}`, base.position)
+          );
+        }
+
+        // 取得できなくなった他局BASEのピンを削除
+        for (const [id, pin] of otherBaseMarkers) {
+          if (!currentIds.has(id)) {
+            map.removeLayer(pin);
+            otherBaseMarkers.delete(id);
+          }
+        }
+
+      } catch (err) {
+        console.error("[ORDER-BASE-NODES]", err);
+      }
+
+      // 自局BASEの位置表示と初期中心設定
+      if (ownPosition) {
+        const { lat, lon } = ownPosition;
+
+        if (!ownBaseMarker) {
+          ownBaseMarker = L.marker([lat, lon], {
+            icon: orderBaseIcon
+          }).addTo(map);
+        } else {
+          ownBaseMarker.setLatLng([lat, lon]);
+        }
+
+        ownBaseMarker.bindPopup(
+          basePopup("自局BASE", ownPosition)
+        );
+
+        if (!initialBaseCentered && !userMovedOrSelected) {
+          map.setView([lat, lon], 16);
+
+          // 従来の初期発注地点も会津固定からBASE位置へ
+          updateTargetTile(lat, lon);
+
+          initialBaseCentered = true;
+        }
+      }
+    }
+
+    // 起動時に取得
+    updateOrderBaseMarkers();
+
+    // 10秒ごとにBASEマーカーの位置を更新
+    setInterval(updateOrderBaseMarkers, 10000);
+
   </script>
 </body>
 </html>
